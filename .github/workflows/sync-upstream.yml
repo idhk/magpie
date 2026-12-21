@@ -1,0 +1,49 @@
+# Keeps this fork's main identical to yetone/magpie's main.
+#
+# This file lives on the fork's default branch `sync-upstream`, not on main:
+# GitHub runs scheduled workflows only from the default branch, so upstream's
+# own hourly crons (docker, channels, notes-mirror) never fire in the fork.
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'   # every 6 hours
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      # Upstream's workflows (Docker, Test, Release…) would run on every
+      # synced push to main and fail without upstream's secrets. Disable
+      # every workflow but this one; re-run is idempotent.
+      - name: Disable upstream workflows in the fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/actions/workflows?per_page=100" \
+            --jq '.workflows[] | select(.state == "active") | select(.path != ".github/workflows/sync-upstream.yml") | .id' |
+          while read -r id; do
+            gh api -X PUT "repos/$REPO/actions/workflows/$id/disable" && echo "disabled $id"
+          done
+
+      # merge-upstream fast-forwards main when it has no commits of its own.
+      # GITHUB_TOKEN cannot update files under .github/workflows, so when
+      # upstream changes one, the secret UPSTREAM_SYNC_TOKEN (a PAT with
+      # Contents + Workflows write on this repo) is needed.
+      - name: Merge upstream into main
+        env:
+          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api -X POST "repos/$REPO/merge-upstream" -f branch=main \
+            --jq '"\(.merge_type): \(.message)"'
