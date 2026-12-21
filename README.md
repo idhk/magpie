@@ -1,14 +1,13 @@
 # sync-upstream
 
-This branch only holds `.github/workflows/sync-upstream.yml`, which keeps
-`main` in step with [yetone/magpie](https://github.com/yetone/magpie) every
-6 hours (or on demand from the Actions tab).
+This branch holds only `.github/workflows/sync-forks.yml`: once a day it
+syncs every fork of this account with its upstream (GitHub's "Sync fork").
+It lives here, in a public fork, because public repositories run Actions
+jobs free of the account's billing.
 
 Setup, once:
 1. Settings → General → Default branch → `sync-upstream`.
-2. Actions tab → enable workflows for this fork.
-3. Optional but recommended: add secret `UPSTREAM_SYNC_TOKEN`, a fine-grained
-   PAT for this repo with Contents: write and Workflows: write. Without it,
-   a sync fails whenever upstream changes a workflow file.
-
-Keep your own work on other branches; commits on `main` stop fast-forwards.
+2. Actions tab → "I understand my workflows, go ahead and enable them".
+3. Settings → Secrets and variables → Actions → secret `FORK_SYNC_TOKEN`:
+   a fine-grained PAT, All repositories, Contents + Workflows read/write.
+4. Actions → Sync forks → Run workflow, to check it once.

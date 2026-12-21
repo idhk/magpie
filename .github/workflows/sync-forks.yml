@@ -1,0 +1,104 @@
+name: Sync forks
+
+# Once a day, brings every fork owned by this account up to date with its
+# upstream (GitHub's "Sync fork"), on the fork's default branch.
+#
+# Forks are found at run time, so a new fork is picked up without editing
+# this file. Each fork is synced on its own; one failing (a merge conflict
+# with the fork's own commits) does not stop the rest, and the run's summary
+# lists what happened to each.
+#
+# Needs the secret FORK_SYNC_TOKEN: a fine-grained personal access token,
+# resource owner this account, repository access "All repositories" (so new
+# forks are covered), permissions Contents: Read and write, Workflows: Read
+# and write (a sync that brings in an upstream workflow change needs it),
+# Metadata: Read. GITHUB_TOKEN only reaches this repository.
+#
+# Home: the default branch `sync-upstream` of the public fork idhk/magpie,
+# because the account's private repositories can't run Actions jobs while
+# its billing is blocked, and public ones can. Scheduled workflows run only
+# from a default branch, so upstream magpie's own hourly crons on `main`
+# never fire here; its push-triggered ones are disabled by the first step.
+# Other forks keep Actions off unless turned on in each.
+
+on:
+  schedule:
+    - cron: "23 19 * * *" # 19:23 UTC daily, 03:23 Asia/Shanghai
+  workflow_dispatch:
+    inputs:
+      only:
+        description: "Sync only this fork (owner/name); empty syncs all"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: sync-forks
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Upstream magpie's workflows (Docker, Test, Release...) would run on
+      # every synced push to this fork's main and fail without upstream's
+      # secrets. Disable every workflow here but this one; idempotent.
+      - name: Disable upstream workflows in this fork
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$REPO/actions/workflows?per_page=100" \
+            --jq '.workflows[] | select(.state == "active") | select(.path != ".github/workflows/sync-forks.yml") | .id' |
+          while read -r id; do
+            gh api -X PUT "repos/$REPO/actions/workflows/$id/disable" && echo "disabled workflow $id"
+          done
+
+      - name: Sync each fork with its upstream
+        env:
+          GH_TOKEN: ${{ secrets.FORK_SYNC_TOKEN }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          set -uo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Secret FORK_SYNC_TOKEN is not set (see the header of sync-forks.yml)."
+            exit 1
+          fi
+
+          forks=$(gh api --paginate "user/repos?affiliation=owner&per_page=100" \
+            --jq '.[] | select(.fork and (.archived | not)) | .full_name')
+          if [ -n "$ONLY" ]; then forks=$(printf '%s\n' "$forks" | grep -Fx "$ONLY" || true); fi
+          if [ -z "$forks" ]; then
+            echo "::warning::No forks found."
+            exit 0
+          fi
+
+          {
+            echo "| Fork | Branch | Upstream | Result |"
+            echo "| --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          failed=0
+          for repo in $forks; do
+            info=$(gh api "repos/$repo" --jq '"\(.default_branch) \(.parent.full_name)"')
+            branch=${info%% *}
+            parent=${info#* }
+            if out=$(gh api -X POST "repos/$repo/merge-upstream" -f branch="$branch" \
+                  --jq '"\(.merge_type): \(.message)"' 2>&1); then
+              echo "$repo ($branch <- $parent): $out"
+            else
+              failed=$((failed + 1))
+              out=$(printf '%s' "$out" | tr '\n' ' ')
+              echo "::error title=$repo::$out"
+            fi
+            echo "| $repo | $branch | $parent | ${out//|/\\|} |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          if [ "$failed" -gt 0 ]; then
+            echo "::error::$failed fork(s) could not be synced; see the summary."
+            exit 1
+          fi
